@@ -2,7 +2,7 @@
 
 2019.06–2026.06 共 18 个批次 52 套真题的纯静态自学站点，部署于 GitHub Pages。
 
-**在线访问**：https://jlshdsdk.github.io/cet6/
+**在线访问**：https://daetz-coder.github.io/cet6/
 
 ## 功能
 
