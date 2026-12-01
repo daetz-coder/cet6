@@ -180,28 +180,3 @@ html.ink-audio .ink-hud { bottom: calc(146px + env(safe-area-inset-bottom, 0px))
 
 /* 批注已隐藏时的眼睛按钮 */
 .ink-bar button.off { opacity: .38; }
-
-.ink-exit-label { display: none; }
-html.ink-full body { background: var(--card); }
-html.ink-full .topbar,
-html.ink-full main > :not(.part),
-html.ink-full #player,
-html.ink-full #wordpop,
-html.ink-full .ink-hud,
-html.ink-full .ink-bar > :is(.ink-sep, .ink-colors, #inkExpand, #inkEye, #inkTrash, #inkHudBtn) {
-  display: none !important;
-}
-/* Keep the paper's text measure so existing underlines stay on the same words. */
-html.ink-full body[data-id] main {
-  padding-top: env(safe-area-inset-top, 0px);
-  min-height: 100dvh;
-}
-html.ink-full body[data-id] .part {
-  border-color: transparent;
-  border-radius: 0;
-  box-shadow: none;
-}
-html.ink-full .ink-bar { bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
-html.ink-full .ink-done { width: auto; padding: 0 12px; margin-left: 4px; }
-html.ink-full .ink-done svg { display: none; }
-html.ink-full .ink-exit-label { display: inline; font-size: 14px; white-space: nowrap; }

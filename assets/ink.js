@@ -24,7 +24,6 @@
   var WIDTHS = { pen: 2.6, hl: 24 };
 
   var ICONS = {
-    expand: '<path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/>',
     pen: '<path d="M4.5 19.5l4.4-1.1L20 6.9a2.3 2.3 0 0 0-3.2-3.2L4.9 14.9z"/><path d="M14.2 5.4l3.7 3.7"/>',
     hl: '<path d="M6.5 14.5L15 5.8a2.2 2.2 0 0 1 3.2 3.1l-8.6 8.6z"/><path d="M5 20h14"/><path d="M7.5 17.5l2.7-2.7"/>',
     eraser: '<path d="M4.5 20h15"/><path d="M8.8 17.7l-3.6-3.6a1.6 1.6 0 0 1 0-2.3l7.1-7.1a1.6 1.6 0 0 1 2.3 0l3.6 3.6a1.6 1.6 0 0 1 0 2.3l-7.1 7.1z"/>',
@@ -795,7 +794,6 @@
     el.innerHTML =
       '<button class="ink-fab" id="inkFab" title="手写批注" aria-label="手写批注">' + svg('pen') + '</button>' +
       '<div class="ink-bar" id="inkBar" hidden>' +
-        '<button class="ink-btn" id="inkExpand" title="全屏书写" aria-label="全屏书写">' + svg('expand') + '</button>' +
         '<button class="ink-btn on" data-tool="pen" title="钢笔">' + svg('pen') + '</button>' +
         '<button class="ink-btn" data-tool="hl" title="荧光笔">' + svg('hl') + '</button>' +
         '<button class="ink-btn" data-tool="eraser" title="橡皮">' + svg('eraser') + '</button>' +
@@ -808,7 +806,7 @@
         '<button class="ink-btn" id="inkTrash" title="清空">' + svg('trash') + '</button>' +
         '<button class="ink-btn" id="inkHudBtn" title="输入诊断">' + svg('info') + '</button>' +
         '<span class="ink-sep"></span>' +
-        '<button class="ink-btn ink-done" id="inkDone" title="完成">' + svg('check') + '<span class="ink-exit-label">退出</span></button>' +
+        '<button class="ink-btn ink-done" id="inkDone" title="完成">' + svg('check') + '</button>' +
       '</div>' +
       '<div class="ink-hud" id="inkHud" hidden></div>' +
       '<div class="ink-toast" id="inkToast"></div>';
@@ -818,41 +816,6 @@
     bar = document.getElementById('inkBar');
     hud = document.getElementById('inkHud');
     toastEl = document.getElementById('inkToast');
-  }
-
-  var entryScroll = 0, writingStart = 0;
-
-  function setWritingView(on) {
-    var html = document.documentElement;
-    if (html.classList.contains('ink-full') === on) return;
-    var header = document.querySelector('.topbar');
-    var tabs = document.querySelector('.tabs');
-    var headerEdge = function () {
-      var edge = header ? header.getBoundingClientRect().bottom : 0;
-      if (tabs && getComputedStyle(tabs).position === 'sticky') {
-        var rect = tabs.getBoundingClientRect();
-        if (rect.top <= edge + 1) edge = Math.max(edge, rect.bottom);
-      }
-      return Math.max(0, edge);
-    };
-    var edge = headerEdge();
-    var section = Array.from(rootEl.querySelectorAll('.part')).find(function (el) {
-      return el.getClientRects().length && el.getBoundingClientRect().bottom > edge;
-    });
-    var offset = section ? Math.max(0, edge - section.getBoundingClientRect().top) : 0;
-    var returnToEntry = !on && Math.abs(window.scrollY - writingStart) < 1;
-    if (on) entryScroll = window.scrollY;
-    html.classList.toggle('ink-full', on);
-    document.getElementById('inkDone').title = on ? '退出全屏书写' : '完成';
-    if (returnToEntry) {
-      window.scrollTo({ top: entryScroll, behavior: 'instant' });
-    } else if (section) {
-      var top = section.getBoundingClientRect().top + window.scrollY + offset;
-      window.scrollTo({ top: top - headerEdge(), behavior: 'instant' });
-      if (!on) window.scrollTo({ top: top - headerEdge(), behavior: 'instant' });
-    }
-    if (on) writingStart = window.scrollY;
-    invalidateLayout();
   }
 
   function refreshButtons() {
@@ -907,7 +870,6 @@
         toast('已载入 ' + strokes.length + ' 笔');
       }
     } else {
-      setWritingView(false);
       document.documentElement.classList.remove('ink-mode');
       bar.hidden = true;
       fab.style.display = '';
@@ -953,24 +915,6 @@
     } catch (e) {}
 
     document.getElementById('inkFab').addEventListener('click', function () { toggle(true); });
-    function enterWritingView() {
-      if (!active) toggle(true);
-      if (inkHidden) setHidden(false);
-      finishDrawing();
-      cancelAnimationFrame(inertiaFrame);
-      pan = null;
-      setWritingView(true);
-      document.getElementById('inkDone').focus({ preventScroll: true });
-    }
-    document.getElementById('inkExpand').addEventListener('click', enterWritingView);
-    var toolbar = rootEl.querySelector('.toolbar');
-    if (toolbar) {
-      var entry = document.createElement('button');
-      entry.className = 'btn';
-      entry.textContent = '全屏书写';
-      entry.addEventListener('click', enterWritingView);
-      toolbar.insertBefore(entry, toolbar.querySelector('.hint'));
-    }
     document.getElementById('inkDone').addEventListener('click', function () { toggle(false); });
     document.getElementById('inkUndo').addEventListener('click', undo);
     document.getElementById('inkRedo').addEventListener('click', redo);
