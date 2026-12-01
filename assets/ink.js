@@ -52,7 +52,8 @@
   var rectGen = 0, rectCache = {};
   var drawing = null, pan = null, penCooldown = 0, pressureSeen = 0;
   var eraseGesture = null;
-  var saveTimer = 0, toastTimer = 0;
+  var saveTimer = 0, pendingSave = null, toastTimer = 0;
+  var inertiaFrame = 0, restored = false, suppressContentClick = false;
   var hudOn = false;
   var inkHidden = false;
   var introDone = false;
@@ -229,8 +230,7 @@
     strokes = [];
     history = [[]];
     hIdx = 0;
-    try { localStorage.removeItem(BUF_KEY); } catch (e) {}
-    idbDelete(PAGE_ID);
+    saveData(true);
     refreshCanvas();
     refreshButtons();
   }
@@ -290,7 +290,9 @@
   /* --------------------------------------------------------------- 输入处理 */
 
   function isPen(e) {
-    return e.pointerType === 'pen' || e.pointerType === 'mouse' || e.pointerType === '';
+    return e.pointerType === 'pen' ||
+      (e.pointerType === 'mouse' && !navigator.maxTouchPoints &&
+       window.matchMedia('(pointer: fine)').matches && e.button === 0);
   }
 
   function now() { return performance.now(); }
@@ -319,6 +321,7 @@
     if (b.width <= 0 || b.height <= 0) return;
     var w = tool === 'hl' ? WIDTHS.hl : WIDTHS.pen * (1 + (e.pressure > 0.85 ? 0.15 : 0));
     drawing = {
+      pointerId: e.pointerId,
       a: id,
       rect: { x: b.left + window.scrollX, y: b.top + window.scrollY, w: b.width, h: b.height },
       live: [],
@@ -432,6 +435,7 @@
   /* -------------------------------------------------------------- 手指滚动 */
 
   function panStart(e) {
+    cancelAnimationFrame(inertiaFrame);
     pan = { touches: {}, last: null, vx: 0, vy: 0, t: now(), moved: false };
     pan.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
     pan.last = centroid(pan);
@@ -452,9 +456,11 @@
       var dx = c.x - pan.last.x, dy = c.y - pan.last.y;
       if (Math.abs(dx) + Math.abs(dy) > 1.5) pan.moved = true;
       if (pan.moved) {
+        suppressContentClick = true;
         window.scrollBy(-dx, -dy);
-        var dt = Math.max(1, now() - pan.t);
-        pan.vx = -dx / dt; pan.vy = -dy / dt;
+        var dt = Math.max(16, now() - pan.t);
+        pan.vx = Math.max(-3, Math.min(3, -dx / dt));
+        pan.vy = Math.max(-3, Math.min(3, -dy / dt));
         pan.t = now();
       }
     }
@@ -482,36 +488,38 @@
       last = t;
       window.scrollBy(vx * dt, vy * dt);
       vx *= 0.94; vy *= 0.94;
-      if (Math.abs(vx) > 0.015 || Math.abs(vy) > 0.015) requestAnimationFrame(tick);
+      if (Math.abs(vx) > 0.015 || Math.abs(vy) > 0.015) inertiaFrame = requestAnimationFrame(tick);
     }
-    requestAnimationFrame(tick);
+    inertiaFrame = requestAnimationFrame(tick);
   }
 
   /* ------------------------------------------------------------ 事件绑定 */
 
   function onDown(e) {
     if (!active) return;
-    if (e.pointerType === 'touch' && (drawing || now() < penCooldown)) return;
+    suppressContentClick = false;
     var t = e.target;
     if (t && t.closest && t.closest('.ink-ui, .topbar, .tabs, #player')) return;
+    if (hudOn) updateHud(e);
+    if (drawing) { suppressContentClick = true; return; }
 
-    if (tool === 'eraser' && isPen(e)) {
-      e.preventDefault();
-      var px = e.clientX + window.scrollX, py = e.clientY + window.scrollY;
-      eraseAt(px, py);
-      drawing = { erasing: true };
-      return;
-    }
     if (isPen(e)) {
-      if (e.pointerType === 'mouse' && e.button > 0) return;
+      suppressContentClick = true;
       e.preventDefault();
-      startStroke(e);
+      if (!restored) { toast('正在读取本页批注'); return; }
+      cancelAnimationFrame(inertiaFrame);
+      pan = null;
+      if (tool === 'eraser') {
+        drawing = { erasing: true, pointerId: e.pointerId };
+        eraseAt(e.clientX + window.scrollX, e.clientY + window.scrollY);
+      } else {
+        startStroke(e);
+      }
       return;
     }
     if (e.pointerType === 'touch') {
       if (now() < penCooldown) return;
       if (e.isPrimary && Object.keys(pan ? pan.touches : {}).length === 0) {
-        e.preventDefault();
         panStart(e);
       } else if (pan) {
         pan.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
@@ -521,9 +529,9 @@
 
   function onMove(e) {
     if (!active) return;
-    if (e.pointerType === 'touch' && drawing) return;
+    if (drawing && drawing.pointerId !== e.pointerId) return;
     if (hudOn) updateHud(e);
-    if (drawing && drawing.live && isPen(e)) {
+    if (drawing && drawing.live) {
       e.preventDefault();
       var evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       if (!evs || !evs.length) evs = [e];
@@ -545,20 +553,24 @@
 
   function onUp(e) {
     if (!active) return;
-    if (e.pointerType === 'touch' && drawing) return;
-    if (drawing && drawing.erasing) { endErase(); drawing = null; return; }
-    if (drawing && drawing.live) {
-      if (isPen(e)) endStroke();
-      penCooldown = now() + 420;
-      return;
+    if (drawing && drawing.pointerId !== e.pointerId) return;
+    if (drawing) {
+      finishDrawing();
+    } else if (pan && pan.touches[e.pointerId]) {
+      panEnd(e);
     }
-    if (e.pointerType === 'touch' && pan) panEnd(e);
+  }
+
+  function finishDrawing() {
+    if (!drawing) return;
+    if (drawing.erasing) { endErase(); drawing = null; }
+    else endStroke();
+    penCooldown = now() + 150;
   }
 
   function onCancel(e) {
-    if (drawing && drawing.erasing) { endErase(); drawing = null; return; }
-    if (drawing && drawing.live) { endStroke(); penCooldown = now() + 420; return; }
-    if (pan) panEnd(e);
+    if (drawing && drawing.pointerId === e.pointerId) finishDrawing();
+    if (pan && pan.touches[e.pointerId]) panEnd(e);
   }
 
   /* ------------------------------------------------------------------ 历史 */
@@ -615,22 +627,23 @@
 
   function saveData(immediate) {
     dirty = true;
-    var rec;
-    try {
-      rec = JSON.stringify(makeRec());
-      localStorage.setItem(BUF_KEY, rec);
-      // 只保留当前页的缓冲，避免 5MB 配额被 52 套卷子挤爆
-      for (var i = localStorage.length - 1; i >= 0; i--) {
-        var k = localStorage.key(i);
-        if (k && k.indexOf(BUF_PREFIX) === 0 && k !== BUF_KEY) localStorage.removeItem(k);
-      }
-      localStorage.removeItem('cet6_ink_buf');
-    } catch (e) {}
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(function () {
-      saveTimer = 0;
-      idbPut(makeRec());
-    }, immediate ? 0 : SAVE_DELAY);
+    pendingSave = makeRec();
+    // Rendering geometry is transient. Store only the original stroke fields.
+    pendingSave.strokes = strokes.map(function (st) {
+      return { i: st.i, a: st.a, c: st.c, w: st.w, t: st.t, fp: st.fp, s: st.s };
+    });
+    try { localStorage.setItem(BUF_KEY, JSON.stringify(pendingSave)); } catch (e) {}
+    clearTimeout(saveTimer);
+    if (immediate) flushSave();
+    else saveTimer = setTimeout(flushSave, SAVE_DELAY);
+  }
+
+  function flushSave() {
+    clearTimeout(saveTimer);
+    if (!pendingSave) return;
+    var rec = pendingSave;
+    pendingSave = null;
+    idbPut(rec);
   }
 
   function idbOpen() {
@@ -653,20 +666,17 @@
       if (!db) return;
       try {
         var tx = db.transaction('pages', 'readwrite');
-        tx.objectStore('pages').put(rec);
-        tx.oncomplete = function () { db.close(); };
-        tx.onerror = function () { db.close(); };
-      } catch (e) { try { db.close(); } catch (e2) {} }
-    });
-  }
-
-  function idbDelete(id) {
-    idbOpen().then(function (db) {
-      if (!db) return;
-      try {
-        var tx = db.transaction('pages', 'readwrite');
-        tx.objectStore('pages').delete(id);
-        tx.oncomplete = function () { db.close(); };
+        var pages = tx.objectStore('pages');
+        var read = pages.get(rec.id);
+        read.onsuccess = function () {
+          if (!read.result || read.result.updated <= rec.updated) pages.put(rec);
+        };
+        tx.oncomplete = function () {
+          db.close();
+          try {
+            if (localStorage.getItem(BUF_KEY) === JSON.stringify(rec)) localStorage.removeItem(BUF_KEY);
+          } catch (e) {}
+        };
         tx.onerror = function () { db.close(); };
       } catch (e) { try { db.close(); } catch (e2) {} }
     });
@@ -816,7 +826,8 @@
       document.documentElement.classList.remove('ink-mode');
       bar.hidden = true;
       fab.style.display = '';
-      drawing = null;
+      finishDrawing();
+      cancelAnimationFrame(inertiaFrame);
       pan = null;
     }
     refreshCanvas();
@@ -828,6 +839,13 @@
     document.addEventListener('pointermove', onMove, { passive: false });
     document.addEventListener('pointerup', onUp, { passive: false });
     document.addEventListener('pointercancel', onCancel, { passive: false });
+    document.addEventListener('click', function (e) {
+      if (active && e.detail && suppressContentClick &&
+          !e.target.closest('.ink-ui, .topbar, .tabs, #player')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, true);
     window.addEventListener('scroll', requestDraw, { passive: true });
 
     window.addEventListener('resize', invalidateLayout);
@@ -887,9 +905,10 @@
     } catch (e) {}
     syncPlayer();
 
-    window.addEventListener('pagehide', function () { if (strokes.length) saveData(true); });
+    function saveBeforeLeaving() { finishDrawing(); flushSave(); }
+    window.addEventListener('pagehide', saveBeforeLeaving);
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'hidden' && strokes.length) saveData(true);
+      if (document.visibilityState === 'hidden') saveBeforeLeaving();
     });
   }
 
@@ -910,10 +929,11 @@
     refreshCanvas();
 
     // IndexedDB 里可能有更完整的记录；它慢/被系统回收时不能拖住首屏
-    var settled = false;
-    setTimeout(function () { settled = true; }, 1500);
+    restored = !!buf;
     idbGet(PAGE_ID).then(function (rec) {
-      if (settled || dirty) return;
+      restored = true;
+      if (dirty) return;
+      if (buf && (!rec || buf.updated >= rec.updated)) idbPut(buf);
       if (rec && (!buf || rec.updated > buf.updated)) {
         adopt(rec);
         refreshButtons();
