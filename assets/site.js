@@ -566,6 +566,23 @@
     if (event.key === RESUME_KEY || event.key === null) updateHomeResume();
   });
 
+  /* ---------- 手写批注：试卷页按需加载（不动 52 个页面） ---------- */
+  (function loadInk() {
+    if (!document.body || !document.body.hasAttribute('data-id')) return;
+    var base = window.DICT_BASE || '';
+    var v = '20261201';
+    if (!document.getElementById('inkCss')) {
+      var l = document.createElement('link');
+      l.id = 'inkCss'; l.rel = 'stylesheet'; l.href = base + 'assets/ink.css?v=' + v;
+      document.head.appendChild(l);
+    }
+    if (window.CET6Ink) return;
+    var s = document.createElement('script');
+    s.src = base + 'assets/ink.js?v=' + v;
+    s.async = true;
+    document.body.appendChild(s);
+  })();
+
   document.addEventListener('DOMContentLoaded', function () {
     var examTitle = document.body.getAttribute('data-id') && $('.topbar .crumb');
     if (examTitle) {

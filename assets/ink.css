@@ -1,0 +1,174 @@
+/* CET-6 手写批注 · 原型样式（与 site.css 共用 CSS 变量） */
+
+html.ink-mode,
+html.ink-mode * {
+  touch-action: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+  -webkit-tap-highlight-color: transparent;
+}
+html.ink-mode { overscroll-behavior: none; }
+
+.ink-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  display: none;
+  contain: strict;
+}
+.ink-canvas.on { display: block; }
+
+.ink-ui button {
+  -webkit-tap-highlight-color: transparent;
+  font: inherit;
+}
+
+/* 右下角入口 */
+.ink-fab {
+  position: fixed;
+  right: 18px;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  z-index: 90;
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 50%;
+  background: var(--card, #fff);
+  color: var(--accent, #244ba3);
+  box-shadow: 0 8px 24px rgba(10, 30, 60, .18);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.ink-fab svg { width: 26px; height: 26px; }
+.ink-fab:active { transform: scale(.94); }
+
+/* 底部工具条 */
+.ink-bar[hidden] { display: none !important; }
+
+.ink-bar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 91;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px;
+  max-width: calc(100vw - 16px);
+  overflow-x: auto;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card, #fff) 88%, transparent);
+  -webkit-backdrop-filter: saturate(1.6) blur(14px);
+  backdrop-filter: saturate(1.6) blur(14px);
+  box-shadow: 0 10px 34px rgba(8, 24, 52, .22);
+  scrollbar-width: none;
+}
+.ink-bar::-webkit-scrollbar { display: none; }
+
+.ink-bar button {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink, #17243d);
+  cursor: pointer;
+}
+.ink-bar button svg { width: 22px; height: 22px; }
+.ink-bar button.on {
+  background: var(--accent, #244ba3);
+  color: var(--accent-ink, #fff);
+}
+.ink-bar button:disabled { opacity: .3; }
+.ink-bar button:not(:disabled):active { transform: scale(.92); }
+
+.ink-sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 22px;
+  margin: 0 4px;
+  background: var(--line, #ddd);
+}
+
+.ink-colors {
+  display: flex;
+  gap: 2px;
+  padding: 0 2px;
+}
+
+.ink-swatch {
+  width: 30px !important;
+  height: 30px !important;
+  border-radius: 50% !important;
+  border: 2px solid transparent !important;
+  background: var(--c);
+  position: relative;
+}
+.ink-swatch.on {
+  border-color: var(--card, #fff) !important;
+  box-shadow: 0 0 0 2px var(--c);
+}
+
+.ink-bar .ink-done {
+  width: 46px;
+  background: var(--accent, #244ba3);
+  color: var(--accent-ink, #fff);
+}
+.ink-bar .ink-done svg { width: 24px; height: 24px; }
+
+/* 输入诊断（验证 Apple Pencil 压感/倾角是否上报） */
+.ink-hud {
+  position: fixed;
+  left: 12px;
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  z-index: 92;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(12, 20, 36, .82);
+  color: #e8eefc;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.ink-toast {
+  position: fixed;
+  left: 50%;
+  top: calc(76px + env(safe-area-inset-top, 0px));
+  transform: translate(-50%, -8px);
+  z-index: 93;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(12, 20, 36, .82);
+  color: #eef3ff;
+  font-size: 13px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease;
+}
+.ink-toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+@media (max-width: 560px) {
+  .ink-bar { gap: 0; padding: 5px; }
+  .ink-bar button { width: 40px; height: 40px; }
+  .ink-swatch { width: 26px !important; height: 26px !important; }
+  .ink-colors { gap: 0; }
+}
+
+/* 底部播放器弹出时，批注入口与工具条整体抬高，避免被盖住 */
+html.ink-audio .ink-fab { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
+html.ink-audio .ink-bar { bottom: calc(80px + env(safe-area-inset-bottom, 0px)); }
+html.ink-audio .ink-hud { bottom: calc(146px + env(safe-area-inset-bottom, 0px)); }
+
+/* 批注已隐藏时的眼睛按钮 */
+.ink-bar button.off { opacity: .38; }

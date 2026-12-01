@@ -1,0 +1,933 @@
+/* ============================================================================
+ * CET-6 手写批注 · 原型模块（2026-12）
+ * ----------------------------------------------------------------------------
+ * 设计要点：
+ *  1) 笔迹按「锚点块」归一化存储：每个点记为 (u,v) = 相对所在段落外接框的
+ *     0~1 比例坐标 + 压感 p。旋转、换字号、增减译文导致的重排不会丢笔迹。
+ *  2) 渲染用「摄像机画布」：一张 fixed 全屏 canvas，绘制时整体平移 -scroll，
+ *     内存恒定，不受 iOS canvas 面积上限（~16.7M px）影响。
+ *  3) 手指 = 滚动，笔 = 画。进入批注态后全局 touch-action:none，自己实现
+ *     惯性滚动，避免 Safari 把笔迹手势当成页面滚动。
+ *  4) 数据落 IndexedDB（主）+ localStorage（防丢缓冲），无后端也能跨天记住。
+ * ========================================================================== */
+(function () {
+  'use strict';
+  if (window.CET6Ink) return;
+
+  var CFG = window.CET6_INK || {};
+  var ROOT_SEL = CFG.root || 'main';
+  var PAGE_ID = ((document.body && document.body.getAttribute('data-id')) || location.pathname)
+    .replace(/[^\w\-.]/g, '_');
+  var BUF_PREFIX = 'cet6_ink_buf:';
+  var BUF_KEY = BUF_PREFIX + PAGE_ID;
+  var DB_NAME = 'cet6-ink';
+  var SAVE_DELAY = 600;
+
+  var COLORS = ['#e5484d', '#2f6fdb', '#0f9d76', '#f59e0b'];
+  var WIDTHS = { pen: 2.6, hl: 24 };
+
+  var ICONS = {
+    pen: '<path d="M4.5 19.5l4.4-1.1L20 6.9a2.3 2.3 0 0 0-3.2-3.2L4.9 14.9z"/><path d="M14.2 5.4l3.7 3.7"/>',
+    hl: '<path d="M6.5 14.5L15 5.8a2.2 2.2 0 0 1 3.2 3.1l-8.6 8.6z"/><path d="M5 20h14"/><path d="M7.5 17.5l2.7-2.7"/>',
+    eraser: '<path d="M4.5 20h15"/><path d="M8.8 17.7l-3.6-3.6a1.6 1.6 0 0 1 0-2.3l7.1-7.1a1.6 1.6 0 0 1 2.3 0l3.6 3.6a1.6 1.6 0 0 1 0 2.3l-7.1 7.1z"/>',
+    undo: '<path d="M9 7L4 12l5 5"/><path d="M4 12h10a5 5 0 0 1 0 10h-2"/>',
+    redo: '<path d="M15 7l5 5-5 5"/><path d="M20 12H10a5 5 0 0 0 0 10h2"/>',
+    trash: '<path d="M5 7h14"/><path d="M10 7V4.8h4V7"/><path d="M7 7l1 12h8l1-12"/>',
+    eye: '<path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+    check: '<path d="M5 12.5l4.2 4.2L19 6.5"/>',
+    info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v6"/><circle cx="12" cy="7.8" r="1.1" fill="currentColor" stroke="none"/>'
+  };
+
+  var anchors = {};      // id -> element
+  var sigOf = {};        // id -> 内容签名
+  var rootEl = null;
+
+  var canvas, ctx, fab, bar, hud, toastEl;
+  var active = false;
+  var dirty = false;
+  var tool = 'pen';
+  var color = COLORS[0];
+  var strokes = [];
+  var history = [[]], hIdx = 0;
+  var rectGen = 0, rectCache = {};
+  var drawing = null, pan = null, penCooldown = 0, pressureSeen = 0;
+  var eraseGesture = null;
+  var saveTimer = 0, toastTimer = 0;
+  var hudOn = false;
+  var inkHidden = false;
+  var lastFrame = 0;
+
+  /* ---------------------------------------------------------------- 工具块 */
+
+  function sig(el) {
+    var t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    return el.tagName + '#' + t.length + '#' + t.slice(0, 24);
+  }
+
+  function collectBlocks() {
+    rootEl = document.querySelector(ROOT_SEL) || document.body;
+    var sel = 'h1,h2,h3,h4,p,li,blockquote,summary,.q,.card,.part';
+    var list = [rootEl].concat([].slice.call(rootEl.querySelectorAll(sel)));
+    var i = 0;
+    list.forEach(function (el) {
+      if (el.getAttribute('data-ink-id')) return;
+      var id = 'b' + (i++);
+      el.setAttribute('data-ink-id', id);
+      anchors[id] = el;
+      sigOf[id] = sig(el);
+    });
+  }
+
+  function anchorForPoint(x, y) {
+    var el = document.elementFromPoint(x, y);
+    while (el && !el.getAttribute('data-ink-id') && el !== rootEl) el = el.parentElement;
+    return el && el.getAttribute('data-ink-id') ? el : rootEl;
+  }
+
+  function invalidateLayout() {
+    rectGen++;
+    requestDraw();
+  }
+
+  function anchorRect(id) {
+    var c = rectCache[id];
+    if (c && c.gen === rectGen) return c;
+    var el = anchors[id];
+    var r = { gen: rectGen, x: 0, y: 0, w: 0, h: 0 };
+    if (el && el.isConnected) {
+      var b = el.getBoundingClientRect();
+      if (b.width > 0.5 && b.height > 0.5) {
+        r.x = b.left + window.scrollX;
+        r.y = b.top + window.scrollY;
+        r.w = b.width;
+        r.h = b.height;
+      }
+    }
+    rectCache[id] = r;
+    return r;
+  }
+
+  /* 每个笔迹的页面坐标几何（按 layoutGen 缓存） */
+  function geom(st) {
+    if (st._g && st._g.gen === rectGen) return st._g;
+    var r = anchorRect(st.a);
+    var g = { gen: rectGen, pts: null, bb: null };
+    if (r.w > 0 && r.h > 0) {
+      var n = st.s.length / 3;
+      var pts = new Array(n);
+      var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      for (var i = 0; i < n; i++) {
+        var x = r.x + st.s[i * 3] * r.w;
+        var y = r.y + st.s[i * 3 + 1] * r.h;
+        pts[i] = { x: x, y: y, p: st.s[i * 3 + 2] };
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+      g.pts = pts;
+      g.bb = [x0, y0, x1, y1];
+    }
+    st._g = g;
+    return g;
+  }
+
+  /* ------------------------------------------------------------ 笔迹 → 轮廓 */
+
+  function radiusOf(st, p) {
+    var base = st.w * 0.5;
+    if (st.t === 'hl') return base;
+    var k = st.fp ? 1 : (0.45 + 0.95 * p);
+    return Math.max(0.35, base * k);
+  }
+
+  function outline(pts, st, capSamples) {
+    var n = pts.length;
+    var out = [];
+    if (n === 1) {
+      var r0 = radiusOf(st, pts[0].p);
+      for (var a = 0; a < 16; a++) {
+        var ang = a / 16 * Math.PI * 2;
+        out.push([pts[0].x + Math.cos(ang) * r0, pts[0].y + Math.sin(ang) * r0]);
+      }
+      return out;
+    }
+    var L = [], R = [], NL = [];
+    for (var i = 0; i < n; i++) {
+      var pv = pts[Math.max(0, i - 1)], nx = pts[Math.min(n - 1, i + 1)];
+      var dx = nx.x - pv.x, dy = nx.y - pv.y;
+      var len = Math.sqrt(dx * dx + dy * dy) || 1;
+      var nxn = -dy / len, nyn = dx / len;
+      var r = radiusOf(st, pts[i].p);
+      L.push([pts[i].x + nxn * r, pts[i].y + nyn * r]);
+      R.push([pts[i].x - nxn * r, pts[i].y - nyn * r]);
+      NL.push([nxn, nyn, r]);
+    }
+    for (i = 0; i < n; i++) out.push(L[i]);
+
+    // 终点圆头：从左法线角出发，逆时针扫到右法线角，经过 +方向
+    var e = n - 1;
+    var aL = Math.atan2(NL[e][1], NL[e][0]);
+    var re = NL[e][2];
+    for (var k = 1; k <= capSamples; k++) {
+      var t = aL - Math.PI * (k / capSamples);
+      out.push([pts[e].x + Math.cos(t) * re, pts[e].y + Math.sin(t) * re]);
+    }
+    for (i = n - 1; i >= 0; i--) out.push(R[i]);
+
+    // 起点圆头：从右法线角（aL+PI）扫回左法线角，经过 -方向
+    var a0 = Math.atan2(NL[0][1], NL[0][0]) + Math.PI;
+    var rs = NL[0][2];
+    for (k = 1; k <= capSamples; k++) {
+      var t2 = a0 - Math.PI * (k / capSamples);
+      out.push([pts[0].x + Math.cos(t2) * rs, pts[0].y + Math.sin(t2) * rs]);
+    }
+    return out;
+  }
+
+  function drawStroke(st) {
+    var g = geom(st);
+    if (!g.pts) return;
+    var o = outline(g.pts, st, 10);
+    ctx.beginPath();
+    ctx.moveTo(o[0][0], o[0][1]);
+    for (var i = 1; i < o.length; i++) ctx.lineTo(o[i][0], o[i][1]);
+    ctx.closePath();
+    ctx.fillStyle = st.c;
+    ctx.globalAlpha = st.t === 'hl' ? 0.3 : 1;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  /* --------------------------------------------------------------- 渲染循环 */
+
+  var drawPending = false;
+
+  function requestDraw() {
+    if (drawPending) return;
+    drawPending = true;
+    requestAnimationFrame(frame);
+  }
+
+  function refreshCanvas() {
+    if (!canvas) return;
+    var show = (active || strokes.length > 0) && !inkHidden;
+    canvas.classList.toggle('on', show);
+    if (show) requestDraw();
+  }
+
+  function setHidden(v) {
+    inkHidden = !!v;
+    try { localStorage.setItem('cet6_ink_hidden', inkHidden ? '1' : '0'); } catch (e) {}
+    var btn = document.getElementById('inkEye');
+    if (btn) btn.classList.toggle('off', inkHidden);
+    refreshCanvas();
+  }
+
+  function resetPage() {
+    strokes = [];
+    history = [[]];
+    hIdx = 0;
+    try { localStorage.removeItem(BUF_KEY); } catch (e) {}
+    idbDelete(PAGE_ID);
+    refreshCanvas();
+    refreshButtons();
+  }
+
+  function frame() {
+    drawPending = false;
+    if (!active && !strokes.length) return;
+    draw();
+  }
+
+  function draw() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var w = window.innerWidth, h = window.innerHeight;
+    var pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    var sx = window.scrollX, sy = window.scrollY;
+    ctx.setTransform(dpr, 0, 0, dpr, -sx * dpr, -sy * dpr);
+    var vx0 = sx - 60, vy0 = sy - 60, vx1 = sx + w + 60, vy1 = sy + h + 60;
+    for (var i = 0; i < strokes.length; i++) {
+      var st = strokes[i];
+      var g = geom(st);
+      if (!g.bb) continue;
+      if (g.bb[2] < vx0 || g.bb[0] > vx1 || g.bb[3] < vy0 || g.bb[1] > vy1) continue;
+      drawStroke(st);
+    }
+    // 正在画的那一笔
+    if (drawing && drawing.live && drawing.live.length > 1) {
+      var tmp = { t: drawing.t, c: drawing.c, w: drawing.w, s: [], fp: drawing.fp };
+      for (var j = 0; j < drawing.live.length; j++) {
+        var q = drawing.live[j];
+        tmp.s.push(q.u, q.v, q.p);
+      }
+      var fake = { a: drawing.a, s: tmp.s, c: tmp.c, w: tmp.w, t: tmp.t, fp: tmp.fp };
+      // 直接按页面坐标画，避免依赖已提交笔迹
+      var pts = drawing.live.map(function (q) {
+        return { x: drawing.rect.x + q.u * drawing.rect.w, y: drawing.rect.y + q.v * drawing.rect.h, p: q.p };
+      });
+      var o = outline(pts, fake, 10);
+      ctx.beginPath();
+      ctx.moveTo(o[0][0], o[0][1]);
+      for (var m = 1; m < o.length; m++) ctx.lineTo(o[m][0], o[m][1]);
+      ctx.closePath();
+      ctx.fillStyle = fake.c;
+      ctx.globalAlpha = fake.t === 'hl' ? 0.3 : 1;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /* --------------------------------------------------------------- 输入处理 */
+
+  function isPen(e) {
+    return e.pointerType === 'pen' || e.pointerType === 'mouse' || e.pointerType === '';
+  }
+
+  function now() { return performance.now(); }
+
+  function addPoint(cx, cy, pressure) {
+    if (!drawing) return;
+    var r = drawing.rect;
+    if (r.w <= 0 || r.h <= 0) return;
+    var u = (cx + window.scrollX - r.x) / r.w;
+    var v = (cy + window.scrollY - r.y) / r.h;
+    var last = drawing.live[drawing.live.length - 1];
+    if (last) {
+      var dx = (u - last.u) * r.w, dy = (v - last.v) * r.h;
+      if (dx * dx + dy * dy < 0.36) return;   // < 0.6 CSS px 的重复点丢掉
+    }
+    var p = pressure > 0 ? pressure : 0.5;
+    if (pressure > pressureSeen) pressureSeen = pressure;
+    drawing.live.push({ u: u, v: v, p: p });
+    requestDraw();
+  }
+
+  function startStroke(e) {
+    var el = anchorForPoint(e.clientX, e.clientY);
+    var id = el.getAttribute('data-ink-id');
+    var b = el.getBoundingClientRect();
+    if (b.width <= 0 || b.height <= 0) return;
+    var w = tool === 'hl' ? WIDTHS.hl : WIDTHS.pen * (1 + (e.pressure > 0.85 ? 0.15 : 0));
+    drawing = {
+      a: id,
+      rect: { x: b.left + window.scrollX, y: b.top + window.scrollY, w: b.width, h: b.height },
+      live: [],
+      t: tool,
+      c: color,
+      w: w,
+      fp: !pressureSeen,
+      id: Date.now() + '-' + Math.random().toString(36).slice(2, 7)
+    };
+    addPoint(e.clientX, e.clientY, e.pressure);
+    requestDraw();
+  }
+
+  function endStroke() {
+    if (!drawing) return;
+    var d = drawing;
+    drawing = null;
+    if (!d.live.length) { requestDraw(); return; }
+    var pts = d.live;
+    if (pts.length > 2) pts = simplify(pts, d.rect, 0.5);
+    var s = [];
+    for (var i = 0; i < pts.length; i++) {
+      s.push(round4(pts[i].u), round4(pts[i].v), round4(pts[i].p));
+    }
+    var st = {
+      i: d.id, a: d.a, c: d.c, w: d.w, t: d.t, fp: d.fp ? 1 : 0, s: s
+    };
+    strokes = strokes.concat([st]);
+    pushHistory(strokes);
+    saveData(false);
+    refreshCanvas();
+  }
+
+  function round4(v) { return Math.round(v * 10000) / 10000; }
+
+  function simplify(pts, rect, tol) {
+    var n = pts.length;
+    if (n < 3) return pts;
+    var keep = new Array(n);
+    keep[0] = keep[n - 1] = 1;
+    var stack = [[0, n - 1]];
+    var t2 = tol * tol;
+    while (stack.length) {
+      var seg = stack.pop(), a = seg[0], b = seg[1];
+      var ax = pts[a].u * rect.w, ay = pts[a].v * rect.h;
+      var bx = pts[b].u * rect.w, by = pts[b].v * rect.h;
+      var best = -1, bd = t2;
+      for (var i = a + 1; i < b; i++) {
+        var px = pts[i].u * rect.w, py = pts[i].v * rect.h;
+        var d = segDist2(px, py, ax, ay, bx, by);
+        if (d > bd) { bd = d; best = i; }
+      }
+      if (best >= 0) { keep[best] = 1; stack.push([a, best], [best, b]); }
+    }
+    var out = [];
+    for (var j = 0; j < n; j++) if (keep[j]) out.push(pts[j]);
+    return out;
+  }
+
+  function segDist2(px, py, ax, ay, bx, by) {
+    var dx = bx - ax, dy = by - ay;
+    var l2 = dx * dx + dy * dy;
+    var t = l2 ? ((px - ax) * dx + (py - ay) * dy) / l2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    var qx = ax + t * dx, qy = ay + t * dy;
+    return (px - qx) * (px - qx) + (py - qy) * (py - qy);
+  }
+
+  /* ------------------------------------------------------------------ 橡皮 */
+
+  function hitStroke(x, y) {
+    for (var i = strokes.length - 1; i >= 0; i--) {
+      var st = strokes[i], g = geom(st);
+      if (!g.pts) continue;
+      if (x < g.bb[0] - 14 || x > g.bb[2] + 14 || y < g.bb[1] - 14 || y > g.bb[3] + 14) continue;
+      if (g.pts.length === 1) {
+        if (Math.hypot(x - g.pts[0].x, y - g.pts[0].y) < 14) return i;
+        continue;
+      }
+      for (var j = 1; j < g.pts.length; j++) {
+        if (segDist2(x, y, g.pts[j - 1].x, g.pts[j - 1].y, g.pts[j].x, g.pts[j].y) < 144) return i;
+      }
+    }
+    return -1;
+  }
+
+  function eraseAt(x, y) {
+    var idx = hitStroke(x, y);
+    if (idx < 0) return false;
+    if (!eraseGesture) eraseGesture = { work: strokes.slice(), removed: 0, touched: {} };
+    var st = eraseGesture.work[idx];
+    if (st && !eraseGesture.touched[st.i]) {
+      eraseGesture.touched[st.i] = 1;
+      eraseGesture.removed++;
+    }
+    eraseGesture.work.splice(idx, 1);
+    strokes = eraseGesture.work;
+    requestDraw();
+    return true;
+  }
+
+  function endErase() {
+    if (eraseGesture && eraseGesture.removed) {
+      pushHistory(strokes);
+      saveData(false);
+    }
+    eraseGesture = null;
+    requestDraw();
+  }
+
+  /* -------------------------------------------------------------- 手指滚动 */
+
+  function panStart(e) {
+    pan = { touches: {}, last: null, vx: 0, vy: 0, t: now(), moved: false };
+    pan.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+    pan.last = centroid(pan);
+  }
+
+  function centroid(p) {
+    var ids = Object.keys(p.touches), sx = 0, sy = 0;
+    for (var i = 0; i < ids.length; i++) { sx += p.touches[ids[i]].x; sy += p.touches[ids[i]].y; }
+    var n = ids.length || 1;
+    return { x: sx / n, y: sy / n };
+  }
+
+  function panMove(e) {
+    if (!pan || !pan.touches[e.pointerId]) return;
+    pan.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+    var c = centroid(pan);
+    if (pan.last) {
+      var dx = c.x - pan.last.x, dy = c.y - pan.last.y;
+      if (Math.abs(dx) + Math.abs(dy) > 1.5) pan.moved = true;
+      if (pan.moved) {
+        window.scrollBy(-dx, -dy);
+        var dt = Math.max(1, now() - pan.t);
+        pan.vx = -dx / dt; pan.vy = -dy / dt;
+        pan.t = now();
+      }
+    }
+    pan.last = c;
+  }
+
+  function panEnd(e) {
+    if (!pan) return;
+    delete pan.touches[e.pointerId];
+    if (!Object.keys(pan.touches).length) {
+      var vx = pan.vx, vy = pan.vy;
+      pan = null;
+      inertia(vx, vy);
+    } else {
+      pan.last = centroid(pan);
+    }
+  }
+
+  function inertia(vx, vy) {
+    if (Math.abs(vx) < 0.04 && Math.abs(vy) < 0.04) return;
+    var last = now();
+    function tick() {
+      var t = now();
+      var dt = Math.min(50, t - last);
+      last = t;
+      window.scrollBy(vx * dt, vy * dt);
+      vx *= 0.94; vy *= 0.94;
+      if (Math.abs(vx) > 0.015 || Math.abs(vy) > 0.015) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  /* ------------------------------------------------------------ 事件绑定 */
+
+  function onDown(e) {
+    if (!active) return;
+    var t = e.target;
+    if (t && t.closest && t.closest('.ink-ui, .topbar, .tabs, #player')) return;
+
+    if (tool === 'eraser' && isPen(e)) {
+      e.preventDefault();
+      var px = e.clientX + window.scrollX, py = e.clientY + window.scrollY;
+      eraseAt(px, py);
+      drawing = { erasing: true };
+      return;
+    }
+    if (isPen(e)) {
+      if (e.pointerType === 'mouse' && e.button > 0) return;
+      e.preventDefault();
+      startStroke(e);
+      return;
+    }
+    if (e.pointerType === 'touch') {
+      if (now() < penCooldown) return;
+      if (e.width && e.width > 30) return;         // 手掌
+      if (e.isPrimary && Object.keys(pan ? pan.touches : {}).length === 0) {
+        e.preventDefault();
+        panStart(e);
+      } else if (pan) {
+        pan.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
+      }
+    }
+  }
+
+  function onMove(e) {
+    if (!active) return;
+    if (hudOn) updateHud(e);
+    if (drawing && drawing.live && isPen(e)) {
+      e.preventDefault();
+      var evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      if (!evs || !evs.length) evs = [e];
+      for (var i = 0; i < evs.length; i++) {
+        addPoint(evs[i].clientX, evs[i].clientY, evs[i].pressure);
+      }
+      return;
+    }
+    if (drawing && drawing.erasing) {
+      e.preventDefault();
+      eraseAt(e.clientX + window.scrollX, e.clientY + window.scrollY);
+      return;
+    }
+    if (e.pointerType === 'touch' && pan) {
+      e.preventDefault();
+      panMove(e);
+    }
+  }
+
+  function onUp(e) {
+    if (!active) return;
+    if (drawing && drawing.erasing) { endErase(); drawing = null; return; }
+    if (drawing && drawing.live) {
+      if (isPen(e)) endStroke();
+      penCooldown = now() + 420;
+      return;
+    }
+    if (e.pointerType === 'touch' && pan) panEnd(e);
+  }
+
+  function onCancel(e) {
+    if (drawing && drawing.erasing) { endErase(); drawing = null; return; }
+    if (drawing && drawing.live) { endStroke(); penCooldown = now() + 420; return; }
+    if (pan) panEnd(e);
+  }
+
+  /* ------------------------------------------------------------------ 历史 */
+
+  function pushHistory(arr) {
+    history = history.slice(0, hIdx + 1);
+    history.push(arr.slice());
+    if (history.length > 80) history.shift();
+    hIdx = history.length - 1;
+    refreshButtons();
+  }
+
+  function undo() {
+    if (hIdx <= 0) return;
+    hIdx--;
+    strokes = history[hIdx].slice();
+    saveData(false);
+    refreshCanvas();
+    refreshButtons();
+  }
+
+  function redo() {
+    if (hIdx >= history.length - 1) return;
+    hIdx++;
+    strokes = history[hIdx].slice();
+    saveData(false);
+    refreshCanvas();
+    refreshButtons();
+  }
+
+  function clearAll() {
+    if (!strokes.length) return;
+    if (!window.confirm('清空本页全部手写批注？')) return;
+    strokes = [];
+    pushHistory(strokes);
+    saveData(false);
+    refreshCanvas();
+  }
+
+  /* ------------------------------------------------------------------ 持久化 */
+
+  function currentSigs() {
+    var map = {}, used = {};
+    for (var i = 0; i < strokes.length; i++) {
+      var a = strokes[i].a;
+      if (!used[a]) { used[a] = 1; map[a] = sigOf[a] || ''; }
+    }
+    return map;
+  }
+
+  function makeRec() {
+    return { id: PAGE_ID, v: 1, updated: Date.now(), strokes: strokes, sigs: currentSigs() };
+  }
+
+  function saveData(immediate) {
+    dirty = true;
+    var rec;
+    try {
+      rec = JSON.stringify(makeRec());
+      localStorage.setItem(BUF_KEY, rec);
+      // 只保留当前页的缓冲，避免 5MB 配额被 52 套卷子挤爆
+      for (var i = localStorage.length - 1; i >= 0; i--) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf(BUF_PREFIX) === 0 && k !== BUF_KEY) localStorage.removeItem(k);
+      }
+      localStorage.removeItem('cet6_ink_buf');
+    } catch (e) {}
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () {
+      saveTimer = 0;
+      idbPut(makeRec());
+    }, immediate ? 0 : SAVE_DELAY);
+  }
+
+  function idbOpen() {
+    return new Promise(function (resolve) {
+      if (!window.indexedDB) return resolve(null);
+      var req;
+      try { req = indexedDB.open(DB_NAME, 1); } catch (e) { return resolve(null); }
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains('pages')) db.createObjectStore('pages', { keyPath: 'id' });
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { resolve(null); };
+      req.onblocked = function () { resolve(null); };
+    });
+  }
+
+  function idbPut(rec) {
+    idbOpen().then(function (db) {
+      if (!db) return;
+      try {
+        var tx = db.transaction('pages', 'readwrite');
+        tx.objectStore('pages').put(rec);
+        tx.oncomplete = function () { db.close(); };
+        tx.onerror = function () { db.close(); };
+      } catch (e) { try { db.close(); } catch (e2) {} }
+    });
+  }
+
+  function idbDelete(id) {
+    idbOpen().then(function (db) {
+      if (!db) return;
+      try {
+        var tx = db.transaction('pages', 'readwrite');
+        tx.objectStore('pages').delete(id);
+        tx.oncomplete = function () { db.close(); };
+        tx.onerror = function () { db.close(); };
+      } catch (e) { try { db.close(); } catch (e2) {} }
+    });
+  }
+
+  function idbGet(id) {
+    return idbOpen().then(function (db) {
+      if (!db) return null;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction('pages', 'readonly');
+          var rq = tx.objectStore('pages').get(id);
+          rq.onsuccess = function () { db.close(); resolve(rq.result || null); };
+          rq.onerror = function () { db.close(); resolve(null); };
+        } catch (e) { try { db.close(); } catch (e2) {} resolve(null); }
+      });
+    });
+  }
+
+  function readBuf() {
+    try {
+      var b = JSON.parse(localStorage.getItem(BUF_KEY) || 'null');
+      return (b && b.id === PAGE_ID) ? b : null;
+    } catch (e) { return null; }
+  }
+
+  function adopt(rec) {
+    if (!rec || !rec.strokes) return;
+    var sigs = rec.sigs || {};
+    strokes = rec.strokes.filter(function (s) {
+      return s && s.s && s.s.length >= 3 && s.a;
+    }).map(function (s) {
+      if (!anchors[s.a]) {
+        var want = sigs[s.a];
+        for (var id in sigOf) {
+          if (sigOf[id] === want && want) { s.a = id; break; }
+        }
+      }
+      if (!anchors[s.a]) s.orphan = 1;
+      return s;
+    });
+    history = [[], strokes.slice()];
+    hIdx = strokes.length ? 1 : 0;
+    if (!strokes.length) history = [[]];
+  }
+
+  /* -------------------------------------------------------------------- UI */
+
+  function svg(name) {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[name] + '</svg>';
+  }
+
+  function buildUI() {
+    canvas = document.createElement('canvas');
+    canvas.className = 'ink-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(canvas);
+    ctx = canvas.getContext('2d');
+
+    var swatches = COLORS.map(function (c, i) {
+      return '<button class="ink-swatch' + (i === 0 ? ' on' : '') + '" data-color="' + c +
+        '" style="--c:' + c + '" aria-label="颜色' + (i + 1) + '"></button>';
+    }).join('');
+
+    var el = document.createElement('div');
+    el.className = 'ink-ui';
+    el.innerHTML =
+      '<button class="ink-fab" id="inkFab" title="手写批注" aria-label="手写批注">' + svg('pen') + '</button>' +
+      '<div class="ink-bar" id="inkBar" hidden>' +
+        '<button class="ink-btn on" data-tool="pen" title="钢笔">' + svg('pen') + '</button>' +
+        '<button class="ink-btn" data-tool="hl" title="荧光笔">' + svg('hl') + '</button>' +
+        '<button class="ink-btn" data-tool="eraser" title="橡皮">' + svg('eraser') + '</button>' +
+        '<span class="ink-sep"></span>' +
+        '<span class="ink-colors">' + swatches + '</span>' +
+        '<span class="ink-sep"></span>' +
+        '<button class="ink-btn" id="inkUndo" title="撤销">' + svg('undo') + '</button>' +
+        '<button class="ink-btn" id="inkRedo" title="重做">' + svg('redo') + '</button>' +
+        '<button class="ink-btn" id="inkEye" title="显示/隐藏批注">' + svg('eye') + '</button>' +
+        '<button class="ink-btn" id="inkTrash" title="清空">' + svg('trash') + '</button>' +
+        '<button class="ink-btn" id="inkHudBtn" title="输入诊断">' + svg('info') + '</button>' +
+        '<span class="ink-sep"></span>' +
+        '<button class="ink-btn ink-done" id="inkDone" title="完成">' + svg('check') + '</button>' +
+      '</div>' +
+      '<div class="ink-hud" id="inkHud" hidden></div>' +
+      '<div class="ink-toast" id="inkToast"></div>';
+    document.body.appendChild(el);
+
+    fab = document.getElementById('inkFab');
+    bar = document.getElementById('inkBar');
+    hud = document.getElementById('inkHud');
+    toastEl = document.getElementById('inkToast');
+  }
+
+  function refreshButtons() {
+    var u = document.getElementById('inkUndo');
+    var r = document.getElementById('inkRedo');
+    if (u) u.disabled = hIdx <= 0;
+    if (r) r.disabled = hIdx >= history.length - 1;
+  }
+
+  function setTool(t) {
+    tool = t;
+    var btns = bar.querySelectorAll('[data-tool]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('on', btns[i].getAttribute('data-tool') === t);
+    }
+  }
+
+  function setColor(c) {
+    color = c;
+    var s = bar.querySelectorAll('.ink-swatch');
+    for (var i = 0; i < s.length; i++) s[i].classList.toggle('on', s[i].getAttribute('data-color') === c);
+  }
+
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1100);
+  }
+
+  function updateHud(e) {
+    var p = e.pressure != null ? e.pressure.toFixed(2) : '-';
+    var alt = e.altitudeAngle != null ? (e.altitudeAngle * 180 / Math.PI).toFixed(0) + '°' : '-';
+    var type = e.pointerType || '-';
+    hud.textContent = type + ' · p=' + p + ' · alt=' + alt + ' · ' +
+      (strokes.length + (drawing && drawing.live ? 1 : 0)) + ' 笔';
+  }
+
+  function toggle(on) {
+    active = typeof on === 'boolean' ? on : !active;
+    if (active) {
+      document.documentElement.classList.add('ink-mode');
+      if (inkHidden) setHidden(false);
+      bar.hidden = false;
+      fab.style.display = 'none';
+      invalidateLayout();
+      requestDraw();
+      if (strokes.length) toast('已载入 ' + strokes.length + ' 笔');
+    } else {
+      document.documentElement.classList.remove('ink-mode');
+      bar.hidden = true;
+      fab.style.display = '';
+      drawing = null;
+      pan = null;
+    }
+    refreshCanvas();
+    refreshButtons();
+  }
+
+  function bindEvents() {
+    document.addEventListener('pointerdown', onDown, { passive: false });
+    document.addEventListener('pointermove', onMove, { passive: false });
+    document.addEventListener('pointerup', onUp, { passive: false });
+    document.addEventListener('pointercancel', onCancel, { passive: false });
+    window.addEventListener('scroll', requestDraw, { passive: true });
+
+    window.addEventListener('resize', invalidateLayout);
+    window.addEventListener('orientationchange', function () { setTimeout(invalidateLayout, 300); });
+    document.addEventListener('click', function () { setTimeout(invalidateLayout, 60); }, true);
+    document.addEventListener('toggle', function () { setTimeout(invalidateLayout, 60); }, true);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(invalidateLayout);
+    if (window.ResizeObserver && rootEl) {
+      new ResizeObserver(function () { invalidateLayout(); }).observe(rootEl);
+    }
+    try {
+      new MutationObserver(function () { invalidateLayout(); })
+        .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme-mode', 'class'] });
+    } catch (e) {}
+
+    document.getElementById('inkFab').addEventListener('click', function () { toggle(true); });
+    document.getElementById('inkDone').addEventListener('click', function () { toggle(false); });
+    document.getElementById('inkUndo').addEventListener('click', undo);
+    document.getElementById('inkRedo').addEventListener('click', redo);
+    document.getElementById('inkEye').addEventListener('click', function () {
+      setHidden(!inkHidden);
+      toast(inkHidden ? '批注已隐藏' : '批注已显示');
+    });
+    document.getElementById('inkTrash').addEventListener('click', clearAll);
+    document.getElementById('inkHudBtn').addEventListener('click', function () {
+      hudOn = !hudOn;
+      hud.hidden = !hudOn;
+      if (!hudOn) hud.textContent = '';
+    });
+    bar.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-tool]');
+      if (b) { setTool(b.getAttribute('data-tool')); return; }
+      var s = e.target.closest('[data-color]');
+      if (s) { setColor(s.getAttribute('data-color')); if (tool === 'eraser') setTool('pen'); }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (!active) return;
+      if (e.key === 'Escape') toggle(false);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo(); else undo();
+      }
+    });
+
+    function syncPlayer() {
+      var p = document.getElementById('player');
+      var open = !!(p && p.style.display !== 'none' && p.offsetHeight > 0);
+      document.documentElement.classList.toggle('ink-audio', open);
+    }
+    try {
+      new MutationObserver(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          if (muts[i].type === 'childList' || muts[i].target.id === 'player') { syncPlayer(); return; }
+        }
+      }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+    } catch (e) {}
+    syncPlayer();
+
+    window.addEventListener('pagehide', function () { if (strokes.length) saveData(true); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden' && strokes.length) saveData(true);
+    });
+  }
+
+  /* --------------------------------------------------------------- 启动 */
+
+  function boot() {
+    collectBlocks();
+    buildUI();
+    bindEvents();
+
+    // 先同步读 localStorage 缓冲，保证「上次写的，一打开就在」
+    try { inkHidden = localStorage.getItem('cet6_ink_hidden') === '1'; } catch (e) {}
+    var eye = document.getElementById('inkEye');
+    if (eye) eye.classList.toggle('off', inkHidden);
+    var buf = readBuf();
+    if (buf) adopt(buf);
+    refreshButtons();
+    refreshCanvas();
+
+    // IndexedDB 里可能有更完整的记录；它慢/被系统回收时不能拖住首屏
+    var settled = false;
+    setTimeout(function () { settled = true; }, 1500);
+    idbGet(PAGE_ID).then(function (rec) {
+      if (settled || dirty) return;
+      if (rec && (!buf || rec.updated > buf.updated)) {
+        adopt(rec);
+        refreshButtons();
+        refreshCanvas();
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+
+  window.CET6Ink = {
+    toggle: toggle,
+    open: function () { toggle(true); },
+    close: function () { toggle(false); },
+    count: function () { return strokes.length; },
+    reset: resetPage,
+    hidden: function () { return inkHidden; },
+    exportJSON: function () { return makeRec(); },
+    _debug: function () { return { strokes: strokes, anchors: anchors, rectGen: rectGen }; }
+  };
+})();
