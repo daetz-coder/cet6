@@ -436,47 +436,30 @@
 
   function panStart(e) {
     cancelAnimationFrame(inertiaFrame);
-    pan = { touches: {}, last: null, vx: 0, vy: 0, t: now(), moved: false };
-    pan.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
-    pan.last = centroid(pan);
-  }
-
-  function centroid(p) {
-    var ids = Object.keys(p.touches), sx = 0, sy = 0;
-    for (var i = 0; i < ids.length; i++) { sx += p.touches[ids[i]].x; sy += p.touches[ids[i]].y; }
-    var n = ids.length || 1;
-    return { x: sx / n, y: sy / n };
+    pan = {
+      id: e.pointerId, startY: e.clientY, startScroll: window.scrollY,
+      lastY: e.clientY, lastTime: now(), velocity: 0, moved: false
+    };
   }
 
   function panMove(e) {
-    if (!pan || !pan.touches[e.pointerId]) return;
-    pan.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
-    var c = centroid(pan);
-    if (pan.last) {
-      var dx = c.x - pan.last.x, dy = c.y - pan.last.y;
-      if (Math.abs(dx) + Math.abs(dy) > 1.5) pan.moved = true;
-      if (pan.moved) {
-        suppressContentClick = true;
-        window.scrollBy(-dx, -dy);
-        var dt = Math.max(16, now() - pan.t);
-        pan.vx = Math.max(-3, Math.min(3, -dx / dt));
-        pan.vy = Math.max(-3, Math.min(3, -dy / dt));
-        pan.t = now();
-      }
-    }
-    pan.last = c;
+    if (!pan || pan.id !== e.pointerId) return;
+    var distance = pan.startY - e.clientY;
+    if (!pan.moved && Math.abs(distance) < 4) return;
+    pan.moved = true;
+    suppressContentClick = true;
+    var time = now();
+    var elapsed = Math.max(8, time - pan.lastTime);
+    pan.velocity = Math.max(-3, Math.min(3, (pan.lastY - e.clientY) / elapsed));
+    pan.lastY = e.clientY;
+    pan.lastTime = time;
+    window.scrollTo({ top: pan.startScroll + distance, behavior: 'instant' });
   }
 
   function panEnd(e) {
-    if (!pan) return;
-    delete pan.touches[e.pointerId];
-    if (!Object.keys(pan.touches).length) {
-      var vx = pan.vx, vy = pan.vy;
-      pan = null;
-      inertia(vx, vy);
-    } else {
-      pan.last = centroid(pan);
-    }
+    if (!pan || pan.id !== e.pointerId) return;
+    if (pan.moved && now() - pan.lastTime < 80) inertia(0, pan.velocity);
+    pan = null;
   }
 
   function inertia(vx, vy) {
@@ -519,11 +502,7 @@
     }
     if (e.pointerType === 'touch') {
       if (now() < penCooldown) return;
-      if (e.isPrimary && Object.keys(pan ? pan.touches : {}).length === 0) {
-        panStart(e);
-      } else if (pan) {
-        pan.touches[e.pointerId] = { x: e.clientX, y: e.clientY };
-      }
+      if (e.isPrimary && !pan) panStart(e);
     }
   }
 
@@ -556,7 +535,7 @@
     if (drawing && drawing.pointerId !== e.pointerId) return;
     if (drawing) {
       finishDrawing();
-    } else if (pan && pan.touches[e.pointerId]) {
+    } else if (pan && pan.id === e.pointerId) {
       panEnd(e);
     }
   }
@@ -570,7 +549,7 @@
 
   function onCancel(e) {
     if (drawing && drawing.pointerId === e.pointerId) finishDrawing();
-    if (pan && pan.touches[e.pointerId]) panEnd(e);
+    if (pan && pan.id === e.pointerId) pan = null;
   }
 
   /* ------------------------------------------------------------------ 历史 */
@@ -846,7 +825,9 @@
         e.stopImmediatePropagation();
       }
     }, true);
-    window.addEventListener('scroll', requestDraw, { passive: true });
+    window.addEventListener('scroll', function () {
+      if (!inkHidden && (strokes.length || drawing)) requestDraw();
+    }, { passive: true });
 
     window.addEventListener('resize', invalidateLayout);
     window.addEventListener('orientationchange', function () { setTimeout(invalidateLayout, 300); });
