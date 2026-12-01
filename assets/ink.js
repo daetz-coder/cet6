@@ -55,6 +55,7 @@
   var saveTimer = 0, toastTimer = 0;
   var hudOn = false;
   var inkHidden = false;
+  var introDone = false;
   var lastFrame = 0;
 
   /* ---------------------------------------------------------------- 工具块 */
@@ -490,6 +491,7 @@
 
   function onDown(e) {
     if (!active) return;
+    if (e.pointerType === 'touch' && (drawing || now() < penCooldown)) return;
     var t = e.target;
     if (t && t.closest && t.closest('.ink-ui, .topbar, .tabs, #player')) return;
 
@@ -508,7 +510,6 @@
     }
     if (e.pointerType === 'touch') {
       if (now() < penCooldown) return;
-      if (e.width && e.width > 30) return;         // 手掌
       if (e.isPrimary && Object.keys(pan ? pan.touches : {}).length === 0) {
         e.preventDefault();
         panStart(e);
@@ -520,6 +521,7 @@
 
   function onMove(e) {
     if (!active) return;
+    if (e.pointerType === 'touch' && drawing) return;
     if (hudOn) updateHud(e);
     if (drawing && drawing.live && isPen(e)) {
       e.preventDefault();
@@ -543,6 +545,7 @@
 
   function onUp(e) {
     if (!active) return;
+    if (e.pointerType === 'touch' && drawing) return;
     if (drawing && drawing.erasing) { endErase(); drawing = null; return; }
     if (drawing && drawing.live) {
       if (isPen(e)) endStroke();
@@ -803,7 +806,12 @@
       fab.style.display = 'none';
       invalidateLayout();
       requestDraw();
-      if (strokes.length) toast('已载入 ' + strokes.length + ' 笔');
+      if (!introDone) {
+        introDone = true;
+        setTimeout(function () { toast('笔 = 写 · 手指 = 滚动 · ✓ 退出'); }, 120);
+      } else if (strokes.length) {
+        toast('已载入 ' + strokes.length + ' 笔');
+      }
     } else {
       document.documentElement.classList.remove('ink-mode');
       bar.hidden = true;
