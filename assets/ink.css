@@ -2,7 +2,7 @@
 
 html.ink-mode,
 html.ink-mode * {
-  touch-action: none !important;
+  touch-action: pinch-zoom !important;
   -webkit-user-select: none !important;
   user-select: none !important;
   -webkit-touch-callout: none !important;
@@ -10,8 +10,16 @@ html.ink-mode * {
 }
 html.ink-mode { overscroll-behavior: none; }
 
+body[data-id] { position: relative; }
+.ink-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 30;
+}
 .ink-canvas {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 30;
   pointer-events: none;

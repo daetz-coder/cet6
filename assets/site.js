@@ -570,7 +570,7 @@
   (function loadInk() {
     if (!document.body || !document.body.hasAttribute('data-id')) return;
     var base = window.DICT_BASE || '';
-    var v = "20261201e";
+    var v = "20261201f";
     if (!document.getElementById('inkCss')) {
       var l = document.createElement('link');
       l.id = 'inkCss'; l.rel = 'stylesheet'; l.href = base + 'assets/ink.css?v=' + v;

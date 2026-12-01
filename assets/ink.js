@@ -2,12 +2,9 @@
  * CET-6 手写批注 · 原型模块（2026-12）
  * ----------------------------------------------------------------------------
  * 设计要点：
- *  1) 笔迹按「锚点块」归一化存储：每个点记为 (u,v) = 相对所在段落外接框的
- *     0~1 比例坐标 + 压感 p。旋转、换字号、增减译文导致的重排不会丢笔迹。
- *  2) 渲染用「摄像机画布」：一张 fixed 全屏 canvas，绘制时整体平移 -scroll，
- *     内存恒定，不受 iOS canvas 面积上限（~16.7M px）影响。
- *  3) 手指 = 滚动，笔 = 画。进入批注态后全局 touch-action:none，自己实现
- *     惯性滚动，避免 Safari 把笔迹手势当成页面滚动。
+ *  1) 笔迹保留段落归一化坐标，贴近文字的新笔迹额外记录起笔字符。
+ *  2) 画布位于正文坐标系，只绘制 visualViewport 中可见的区域。
+ *  3) 单指滚动、笔尖书写，双指缩放由浏览器处理。
  *  4) 数据落 IndexedDB（主）+ localStorage（防丢缓冲），无后端也能跨天记住。
  * ========================================================================== */
 (function () {
@@ -43,7 +40,7 @@
   var sigOf = {};        // id -> 内容签名
   var rootEl = null;
 
-  var canvas, ctx, fab, bar, hud, toastEl;
+  var inkLayer, canvas, ctx, fab, bar, hud, toastEl;
   var active = false;
   var dirty = false;
   var tool = 'pen';
@@ -87,6 +84,45 @@
     return el && el.getAttribute('data-ink-id') ? el : rootEl;
   }
 
+  function textPin(el, x, y) {
+    var range;
+    if (document.caretPositionFromPoint) {
+      var pos = document.caretPositionFromPoint(x, y);
+      if (!pos) return null;
+      range = document.createRange();
+      range.setStart(pos.offsetNode, pos.offset);
+    } else if (document.caretRangeFromPoint) {
+      range = document.caretRangeFromPoint(x, y);
+    }
+    if (!range) return null;
+    var node = range.startContainer;
+    if (node.nodeType !== 3 || !node.length || !el.contains(node)) return null;
+    var offset = Math.min(range.startOffset, node.length - 1);
+    range.setStart(node, offset);
+    range.setEnd(node, offset + 1);
+    var box = range.getBoundingClientRect();
+    if (!box.height || x < box.left - 12 || x > box.right + 12 ||
+        y < box.top - 8 || y > box.bottom + 8) return null;
+    var path = [];
+    while (node !== el) {
+      path.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+      node = node.parentNode;
+    }
+    return { path: path, offset: offset, char: range.toString(), height: box.height,
+      dx: x - box.left, dy: y - box.top };
+  }
+
+  function pinnedBox(el, pin) {
+    var node = el;
+    for (var i = 0; node && i < pin.path.length; i++) node = node.childNodes[pin.path[i]];
+    if (!node || node.nodeType !== 3 || node.data[pin.offset] !== pin.char) return null;
+    var range = document.createRange();
+    range.setStart(node, pin.offset);
+    range.setEnd(node, pin.offset + 1);
+    var box = range.getBoundingClientRect();
+    return box.height ? box : null;
+  }
+
   function invalidateLayout() {
     rectGen++;
     requestDraw();
@@ -100,8 +136,9 @@
     if (el && el.isConnected) {
       var b = el.getBoundingClientRect();
       if (b.width > 0.5 && b.height > 0.5) {
-        r.x = b.left + window.scrollX;
-        r.y = b.top + window.scrollY;
+        var origin = inkLayer.getBoundingClientRect();
+        r.x = b.left - origin.left;
+        r.y = b.top - origin.top;
         r.w = b.width;
         r.h = b.height;
       }
@@ -116,6 +153,14 @@
     var r = anchorRect(st.a);
     var g = { gen: rectGen, pts: null, bb: null };
     if (r.w > 0 && r.h > 0) {
+      var box = st.pin && pinnedBox(anchors[st.a], st.pin);
+      if (box) {
+        var origin = inkLayer.getBoundingClientRect();
+        var scale = box.height / st.pin.height;
+        var w = st.pin.w * scale, h = st.pin.h * scale;
+        r = { x: box.left - origin.left + st.pin.dx * scale - st.s[0] * w,
+          y: box.top - origin.top + st.pin.dy * scale - st.s[1] * h, w: w, h: h };
+      }
       var n = st.s.length / 3;
       var pts = new Array(n);
       var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
@@ -244,7 +289,12 @@
 
   function draw() {
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    var w = window.innerWidth, h = window.innerHeight;
+    var view = window.visualViewport;
+    var w = Math.ceil(view ? view.width : window.innerWidth);
+    var h = Math.ceil(view ? view.height : window.innerHeight);
+    var sx = Math.floor(view ? view.pageLeft : window.scrollX);
+    var sy = Math.floor(view ? view.pageTop : window.scrollY);
+    canvas.style.transform = 'translate(' + sx + 'px,' + sy + 'px)';
     var pw = Math.round(w * dpr), ph = Math.round(h * dpr);
     if (canvas.width !== pw || canvas.height !== ph) {
       canvas.width = pw;
@@ -254,7 +304,6 @@
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    var sx = window.scrollX, sy = window.scrollY;
     ctx.setTransform(dpr, 0, 0, dpr, -sx * dpr, -sy * dpr);
     var vx0 = sx - 60, vy0 = sy - 60, vx1 = sx + w + 60, vy1 = sy + h + 60;
     for (var i = 0; i < strokes.length; i++) {
@@ -302,8 +351,9 @@
     if (!drawing) return;
     var r = drawing.rect;
     if (r.w <= 0 || r.h <= 0) return;
-    var u = (cx + window.scrollX - r.x) / r.w;
-    var v = (cy + window.scrollY - r.y) / r.h;
+    var origin = inkLayer.getBoundingClientRect();
+    var u = (cx - origin.left - r.x) / r.w;
+    var v = (cy - origin.top - r.y) / r.h;
     var last = drawing.live[drawing.live.length - 1];
     if (last) {
       var dx = (u - last.u) * r.w, dy = (v - last.v) * r.h;
@@ -321,10 +371,14 @@
     var b = el.getBoundingClientRect();
     if (b.width <= 0 || b.height <= 0) return;
     var w = tool === 'hl' ? WIDTHS.hl : WIDTHS.pen * (1 + (e.pressure > 0.85 ? 0.15 : 0));
+    var origin = inkLayer.getBoundingClientRect();
+    var pin = textPin(el, e.clientX, e.clientY);
+    if (pin) { pin.w = b.width; pin.h = b.height; }
     drawing = {
+      pin: pin,
       pointerId: e.pointerId,
       a: id,
-      rect: { x: b.left + window.scrollX, y: b.top + window.scrollY, w: b.width, h: b.height },
+      rect: { x: b.left - origin.left, y: b.top - origin.top, w: b.width, h: b.height },
       live: [],
       t: tool,
       c: color,
@@ -348,7 +402,7 @@
       s.push(round4(pts[i].u), round4(pts[i].v), round4(pts[i].p));
     }
     var st = {
-      i: d.id, a: d.a, c: d.c, w: d.w, t: d.t, fp: d.fp ? 1 : 0, s: s
+      i: d.id, a: d.a, pin: d.pin, c: d.c, w: d.w, t: d.t, fp: d.fp ? 1 : 0, s: s
     };
     strokes = strokes.concat([st]);
     pushHistory(strokes);
@@ -424,6 +478,11 @@
     return true;
   }
 
+  function eraseAtPointer(e) {
+    var origin = inkLayer.getBoundingClientRect();
+    eraseAt(e.clientX - origin.left, e.clientY - origin.top);
+  }
+
   function endErase() {
     if (eraseGesture && eraseGesture.removed) {
       pushHistory(strokes);
@@ -495,7 +554,7 @@
       pan = null;
       if (tool === 'eraser') {
         drawing = { erasing: true, pointerId: e.pointerId };
-        eraseAt(e.clientX + window.scrollX, e.clientY + window.scrollY);
+        eraseAtPointer(e);
       } else {
         startStroke(e);
       }
@@ -522,7 +581,7 @@
     }
     if (drawing && drawing.erasing) {
       e.preventDefault();
-      eraseAt(e.clientX + window.scrollX, e.clientY + window.scrollY);
+      eraseAtPointer(e);
       return;
     }
     if (e.pointerType === 'touch' && pan) {
@@ -610,7 +669,7 @@
     pendingSave = makeRec();
     // Rendering geometry is transient. Store only the original stroke fields.
     pendingSave.strokes = strokes.map(function (st) {
-      return { i: st.i, a: st.a, c: st.c, w: st.w, t: st.t, fp: st.fp, s: st.s };
+      return { i: st.i, a: st.a, pin: st.pin, c: st.c, w: st.w, t: st.t, fp: st.fp, s: st.s };
     });
     try { localStorage.setItem(BUF_KEY, JSON.stringify(pendingSave)); } catch (e) {}
     clearTimeout(saveTimer);
@@ -714,7 +773,10 @@
     canvas = document.createElement('canvas');
     canvas.className = 'ink-canvas';
     canvas.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(canvas);
+    inkLayer = document.createElement('div');
+    inkLayer.className = 'ink-layer';
+    inkLayer.appendChild(canvas);
+    document.body.appendChild(inkLayer);
     ctx = canvas.getContext('2d');
 
     var swatches = COLORS.map(function (c, i) {
@@ -867,6 +929,10 @@
       if (!inkHidden && (strokes.length || drawing)) requestDraw();
     }, { passive: true });
 
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('scroll', requestDraw, { passive: true });
+      window.visualViewport.addEventListener('resize', invalidateLayout);
+    }
     window.addEventListener('resize', invalidateLayout);
     window.addEventListener('orientationchange', function () { setTimeout(invalidateLayout, 300); });
     document.addEventListener('click', function () { setTimeout(invalidateLayout, 60); }, true);
