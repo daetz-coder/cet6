@@ -48,7 +48,7 @@
   var strokes = [];
   var history = [[]], hIdx = 0;
   var rectGen = 0, rectCache = {};
-  var drawing = null, pan = null, penCooldown = 0, pressureSeen = 0;
+  var drawing = null, pan = null, penCooldown = 0;
   var eraseGesture = null;
   var saveTimer = 0, pendingSave = null, toastTimer = 0;
   var inertiaFrame = 0, restored = false, suppressContentClick = false;
@@ -265,6 +265,7 @@
   }
 
   function setHidden(v) {
+    if (v) finishDrawing();
     inkHidden = !!v;
     try { localStorage.setItem('cet6_ink_hidden', inkHidden ? '1' : '0'); } catch (e) {}
     var btn = document.getElementById('inkEye');
@@ -360,7 +361,7 @@
       if (dx * dx + dy * dy < 0.36) return;   // < 0.6 CSS px 的重复点丢掉
     }
     var p = pressure > 0 ? pressure : 0.5;
-    if (pressure > pressureSeen) pressureSeen = pressure;
+    if (drawing.pen && pressure > 0) drawing.fp = false;
     drawing.live.push({ u: u, v: v, p: p });
     requestDraw();
   }
@@ -383,7 +384,8 @@
       t: tool,
       c: color,
       w: w,
-      fp: !pressureSeen,
+      pen: e.pointerType === 'pen',
+      fp: true,
       id: Date.now() + '-' + Math.random().toString(36).slice(2, 7)
     };
     addPoint(e.clientX, e.clientY, e.pressure);
@@ -549,6 +551,7 @@
     if (isPen(e)) {
       suppressContentClick = true;
       e.preventDefault();
+      if (inkHidden) return;
       if (!restored) { toast('正在读取本页批注'); return; }
       cancelAnimationFrame(inertiaFrame);
       pan = null;
@@ -594,6 +597,10 @@
     if (!active) return;
     if (drawing && drawing.pointerId !== e.pointerId) return;
     if (drawing) {
+      if (drawing.live) {
+        var last = drawing.live[drawing.live.length - 1];
+        addPoint(e.clientX, e.clientY, e.pressure || (last && last.p));
+      }
       finishDrawing();
     } else if (pan && pan.id === e.pointerId) {
       panEnd(e);
@@ -757,9 +764,8 @@
       if (!anchors[s.a]) s.orphan = 1;
       return s;
     });
-    history = [[], strokes.slice()];
-    hIdx = strokes.length ? 1 : 0;
-    if (!strokes.length) history = [[]];
+    history = [strokes.slice()];
+    hIdx = 0;
   }
 
   /* -------------------------------------------------------------------- UI */
@@ -949,6 +955,7 @@
     document.getElementById('inkFab').addEventListener('click', function () { toggle(true); });
     function enterWritingView() {
       if (!active) toggle(true);
+      if (inkHidden) setHidden(false);
       finishDrawing();
       cancelAnimationFrame(inertiaFrame);
       pan = null;
