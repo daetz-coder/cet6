@@ -430,6 +430,7 @@
       var button = document.createElement('button');
       button.type = 'button';
       button.className = 'q-translate';
+      button.setAttribute('aria-label', '本题译文');
       button.setAttribute('aria-controls', stemZh.id);
       stem.append(' ', button);
       function setExpanded(open) {

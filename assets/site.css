@@ -5,6 +5,8 @@
   --bg: #f5f3ee; --card: #fffdf8; --ink: #17243d; --muted: #526078; --line: #dddcd5;
   --accent: #244ba3; --accent-ink: #ffffff; --accent-soft: #e9eef8;
   --zh: #354e72; --ok: #216653; --shadow: 0 12px 32px rgba(21, 45, 79, .07);
+  /* 译文开关图标：Material「translate」(A＋文)，用 mask 着色，跟随按钮文字色 */
+  --icon-translate: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2024%2024%27%3E%3Cpath%20d%3D%27M12.87%2015.07l-2.54-2.51.03-.03c1.74-1.94%202.98-4.17%203.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5%207.92%2010.44%209.75%209%2011.35%208.07%2010.32%207.3%209.19%206.69%208h-2c.73%201.63%201.73%203.17%202.98%204.56l-5.09%205.02L4%2019l5-5%203.11%203.11.76-2.04zM18.5%2010h-2L12%2022h2l1.12-3h4.75L21%2022h2l-4.5-12zm-2.62%207l1.62-4.33L19.12%2017h-3.24z%27%2F%3E%3C%2Fsvg%3E");
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme-mode]) {
@@ -189,7 +191,11 @@ body.hide-zh .zh:not([data-paragraph-translation]) { display: none; }
   background: transparent; color: var(--muted); cursor: pointer;
   font: 700 13px/1 system-ui, sans-serif;
 }
-.paragraph-translate::before { content: "译" / ""; }
+.paragraph-translate::before {
+  content: ""; display: block; width: 18px; height: 18px; background: currentColor;
+  -webkit-mask: var(--icon-translate) center / contain no-repeat;
+  mask: var(--icon-translate) center / contain no-repeat;
+}
 .paragraph-translate:hover, .paragraph-translate[aria-expanded="true"] {
   border-color: var(--accent); background: var(--accent-soft); color: var(--accent);
 }
@@ -203,15 +209,19 @@ body.hide-zh .zh:not([data-paragraph-translation]) { display: none; }
 .q .stem { font-weight: 650; }
 .opts { margin-top: 5px; padding-left: 6px; }
 .opts div { margin: 3px 0; color: var(--ink); }
-/* 题干/选项译文：默认收起，点小题末尾的「译」展开 */
+/* 题干/选项译文：默认收起，点小题末尾的译文图标展开 */
 .q-translate {
-  display: inline-grid; place-items: center; min-width: 30px; height: 25px;
+  display: inline-grid; place-items: center; min-width: 32px; height: 26px;
   margin-inline-start: 5px; padding: 0 5px; vertical-align: 2px;
   border: 1px solid var(--line); border-radius: 5px;
   background: transparent; color: var(--muted); cursor: pointer;
   font: 700 11px/1 system-ui, sans-serif;
 }
-.q-translate::before { content: "译" / ""; }
+.q-translate::before {
+  content: ""; display: block; width: 16px; height: 16px; background: currentColor;
+  -webkit-mask: var(--icon-translate) center / contain no-repeat;
+  mask: var(--icon-translate) center / contain no-repeat;
+}
 .q-translate:hover, .q-translate[aria-expanded="true"] {
   border-color: var(--accent); background: var(--accent-soft); color: var(--accent);
 }
