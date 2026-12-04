@@ -203,6 +203,21 @@ body.hide-zh .zh:not([data-paragraph-translation]) { display: none; }
 .q .stem { font-weight: 650; }
 .opts { margin-top: 5px; padding-left: 6px; }
 .opts div { margin: 3px 0; color: var(--ink); }
+/* 题干/选项译文：默认收起，点小题末尾的「译」展开 */
+.q-translate {
+  display: inline-grid; place-items: center; min-width: 30px; height: 25px;
+  margin-inline-start: 5px; padding: 0 5px; vertical-align: 2px;
+  border: 1px solid var(--line); border-radius: 5px;
+  background: transparent; color: var(--muted); cursor: pointer;
+  font: 700 11px/1 system-ui, sans-serif;
+}
+.q-translate::before { content: "译" / ""; }
+.q-translate:hover, .q-translate[aria-expanded="true"] {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--accent);
+}
+.q-zh { margin: 5px 0 2px; font-size: 15px; line-height: 1.65; color: var(--zh); }
+.opt-zh { color: var(--zh); font-size: 13.5px; }
+.q-zh[hidden], .opt-zh[hidden] { display: none; }
 .blank { color: var(--muted); letter-spacing: 2px; }
 
 /* 折叠 */

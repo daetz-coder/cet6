@@ -176,7 +176,7 @@
     return /^[A-Za-z]{2,}$/.test(w) ? w : null;
   }
   document.addEventListener('click', function (e) {
-    if (e.target.closest('.paragraph-translate')) return;
+    if (e.target.closest('.paragraph-translate, .q-translate, .q-zh, .opt-zh')) return;
     var wordButton = e.target.closest('.sample-word');
     var w = wordButton ? wordButton.dataset.word : wordAt(e.clientX, e.clientY);
     if (!w) return;
@@ -407,6 +407,41 @@
         details.remove();
       }
     }
+
+    // 题干与选项译文：每个小题末尾的「译」，与逐段译文共用全局开关。
+    document.querySelectorAll('.q[data-zh]').forEach(function (question) {
+      var stem = question.querySelector('.stem');
+      if (!stem) return;
+      var stemZh = document.createElement('div');
+      stemZh.className = 'q-zh';
+      stemZh.id = 'question-translation-' + (++nextId);
+      stemZh.textContent = question.getAttribute('data-zh');
+      stemZh.hidden = true;
+      stem.after(stemZh);
+      var optionZhs = [];
+      question.querySelectorAll('.opts > div[data-zh]').forEach(function (option) {
+        var zh = document.createElement('span');
+        zh.className = 'opt-zh';
+        zh.textContent = '｜' + option.getAttribute('data-zh');
+        zh.hidden = true;
+        option.append(zh);
+        optionZhs.push(zh);
+      });
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'q-translate';
+      button.setAttribute('aria-controls', stemZh.id);
+      stem.append(' ', button);
+      function setExpanded(open) {
+        stemZh.hidden = !open;
+        optionZhs.forEach(function (zh) { zh.hidden = !open; });
+        button.setAttribute('aria-expanded', open);
+        button.title = open ? '收起本题译文' : '展开本题译文';
+      }
+      setExpanded(false);
+      button.addEventListener('click', function () { setExpanded(stemZh.hidden); });
+      toggles.push(setExpanded);
+    });
 
     if (!allButton) return;
     function setAll(open) {
