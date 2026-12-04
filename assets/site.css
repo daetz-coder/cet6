@@ -185,14 +185,14 @@ body[data-id] .part > h3 { font-size: 20px; line-height: 1.45; margin: 24px 0 16
 body.hide-zh .zh:not([data-paragraph-translation]) { display: none; }
 .paragraph-end { white-space: nowrap; }
 .paragraph-translate {
-  display: inline-grid; place-items: center; width: 36px; height: 34px;
+  display: inline-grid; place-items: center; width: 32px; height: 30px;
   margin-inline-start: 4px; padding: 0; vertical-align: middle;
   border: 1px solid var(--line); border-radius: 6px;
   background: transparent; color: var(--muted); cursor: pointer;
   font: 700 13px/1 system-ui, sans-serif;
 }
 .paragraph-translate::before {
-  content: ""; display: block; width: 18px; height: 18px; background: currentColor;
+  content: ""; display: block; width: 15px; height: 15px; background: currentColor;
   -webkit-mask: var(--icon-translate) center / contain no-repeat;
   mask: var(--icon-translate) center / contain no-repeat;
 }
@@ -211,14 +211,14 @@ body.hide-zh .zh:not([data-paragraph-translation]) { display: none; }
 .opts div { margin: 3px 0; color: var(--ink); }
 /* 题干/选项译文：默认收起，点小题末尾的译文图标展开 */
 .q-translate {
-  display: inline-grid; place-items: center; min-width: 32px; height: 26px;
-  margin-inline-start: 5px; padding: 0 5px; vertical-align: 2px;
-  border: 1px solid var(--line); border-radius: 5px;
+  display: inline-grid; place-items: center; min-width: 27px; height: 23px;
+  margin-inline-start: 4px; padding: 0 4px; vertical-align: 1px;
+  border: 1px solid var(--line); border-radius: 4px;
   background: transparent; color: var(--muted); cursor: pointer;
   font: 700 11px/1 system-ui, sans-serif;
 }
 .q-translate::before {
-  content: ""; display: block; width: 16px; height: 16px; background: currentColor;
+  content: ""; display: block; width: 13px; height: 13px; background: currentColor;
   -webkit-mask: var(--icon-translate) center / contain no-repeat;
   mask: var(--icon-translate) center / contain no-repeat;
 }
